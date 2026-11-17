@@ -56,6 +56,51 @@ font.draw_text_fast(display, "こんにちは世界", 8, 8, 0xFFFF, background=0
 
 `display` は `fill_rect` と `blit_buffer` を持つドライバオブジェクトです。
 
+## ドライバ API（st7789.py）
+
+ドライバは文字表示専用ではなく、点・矩形・画像バッファの描画にも使えます。
+フレームバッファを持たない即時描画方式で、呼び出した描画はそのまま画面に
+反映されます（`show()` は互換のための空関数です）。
+
+色はすべて 16 ビット RGB565 の整数（例: 赤 `0xF800`、緑 `0x07E0`、青 `0x001F`、
+白 `0xFFFF`、黒 `0x0000`）。座標は論理画面の左上が原点で、x が右、y が下です。
+
+### コンストラクタ
+
+```python
+ST7789(spi, width, height, reset=None, dc=None, cs=None, backlight=None,
+       rotation=0, xstart=None, ystart=None, color_order="RGB",
+       inversion=True)
+```
+
+- `width` / `height`: 論理サイズ。`rotation` に対応する値でなければ
+  `ValueError`（0／2 は 170×320、1／3 は 320×170）
+- `backlight`: 指定すると初期化時に HIGH（点灯）にする
+- `xstart` / `ystart`: 回転テーブル値への追加オフセット（通常は不要）
+- `color_order`: `"RGB"`（既定、このパネル用）または `"BGR"`
+- `inversion`: 色反転の有効化（既定 True、このパネルでは必要）
+- 属性 `width` / `height`: 現在の論理サイズ（回転に追随）
+
+### メソッド
+
+| メソッド | 仕様 |
+|---|---|
+| `pixel(x, y, color)` | 1 ドットを描く。画面外の座標は無視される |
+| `fill(color)` | 全画面を 1 色で塗る |
+| `fill_rect(x, y, w, h, color)` | 矩形を塗る。画面端はクリッピングされ、画面外のみ・`w`/`h` が 0 以下なら何もしない。内部では複数行を最大 8KB のチャンクで転送する |
+| `blit_buffer(buf, x, y, w, h)` | RGB565 バッファ（上位バイト先行、行優先、`w*h*2` バイト）を `(x, y)` に描く。画像やスプライト、事前レンダリングした図形の表示に使える。端がはみ出す場合は行ごとにクリッピングされる |
+| `rotation(r)` | 引数なしで現在の回転（0〜3）を返す。引数ありで向きを切り替え、`width` / `height` も更新される。0: 縦 170×320、1: 横 320×170、2: 縦（反転）、3: 横（反転） |
+| `show()` | 何もしない（即時描画のためフラッシュ不要）。他ドライバ向けコードとの互換用 |
+
+使用例（図形と画像バッファ）:
+
+```python
+display.fill(0x0000)                       # 全画面を黒でクリア
+display.fill_rect(10, 10, 100, 40, 0xF800) # 赤い矩形
+display.pixel(319, 169, 0xFFFF)            # 右下に白点
+display.blit_buffer(img, 0, 0, 320, 170)   # RGB565 画像を全画面表示
+```
+
 ## フォント 18／20 ドットの生成
 
 18／20 ドットの漢字は jiskan24（JIS X 9052 の標準 24 ドットパターン）由来で、
