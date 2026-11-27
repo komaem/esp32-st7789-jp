@@ -41,10 +41,12 @@ Inversion: default ON (many ST7789 modules need it; without it
 colours look washed out / inverted). Pass inversion=False to turn
 it off.
 
-RAM: no framebuffer is kept. fill_rect() reuses one row buffer
-(<= 640 bytes for a 320 px row) and blit_buffer() streams the
-caller's buffer straight to the display, so the RAM budget in
-README.md (no ~109 KB framebuffer) still holds.
+RAM: no framebuffer is kept. fill_rect() writes through one
+reusable buffer allocated at construction (7,680 bytes, with a
+1,280-byte fallback; a 320 px row is 640 bytes) and
+blit_buffer() streams the caller's buffer straight to the
+display, so the RAM budget in README.md (no ~109 KB
+framebuffer) still holds.
 
 Verification status: PC-verified 2026-11-14 (syntax check plus a
 mock-SPI harness running main.init_display() and
@@ -61,6 +63,7 @@ is wrong, the checklist (FIRST_TEST_CHECKLIST.md) says what to
 change first.
 """
 
+import gc
 import time
 
 # ST7789 commands
@@ -80,13 +83,23 @@ _MADCTL_BGR = 0x08
 
 # fill_rect writes the rectangle in chunks of up to this many
 # bytes (whole rows at a time) instead of one SPI transaction per
-# row. The buffer is transient (freed when fill_rect returns) and
-# well inside the project's RAM budget -- jpfont's line buffer is
-# already up to 12.8 KB transient at 20-dot. Added 2026-11-17:
-# per-row writes made a full-screen fill cost 170 CS-framed
-# transactions, and the Python-side overhead per call dominated
-# the display test's 535 ms.
-FILL_CHUNK_BYTES = 8192
+# row.
+# History: added 2026-11-17 with a transient 8192-byte chunk
+# allocated on every call (per-row writes made a full-screen
+# fill cost 170 CS-framed transactions, and the Python-side
+# overhead per call dominated the display test's 535 ms). Since
+# 2026-11-27 the chunk lives in a reusable buffer allocated
+# ONCE at driver construction (target _FILL_BUF_BYTES = 7,680,
+# the old chunk's effective payload at full width; fallback
+# _FILL_BUF_FALLBACK = 1,280 if the heap cannot serve it even
+# after a collect): the per-call allocation could fail with
+# MemoryError on a fragmented heap -- e.g. in network-heavy
+# applications that churn the heap between fills -- while the
+# reused buffer keeps fills allocation-free and at the
+# original speed. The byte stream written to the display is
+# unchanged.
+_FILL_BUF_BYTES = 7680
+_FILL_BUF_FALLBACK = 1280
 
 # (madctl, logical width, logical height, gram xstart, gram ystart)
 # GRAM is 240x320. The 170 px axis is centred in the 240 px axis,
@@ -138,6 +151,20 @@ class ST7789:
         self._xstart = xs
         self._ystart = ys
         self._init_display()
+        # 2026-11-27: reusable fill buffer, allocated once here
+        # (see _FILL_BUF_BYTES) so fill_rect never allocates its
+        # chunk in the running, fragmented heap. If the target
+        # size cannot be served even after a collect, fall back
+        # to the small buffer: fills get slower but stay correct.
+        try:
+            self._fill_buf = bytearray(_FILL_BUF_BYTES)
+        except MemoryError:
+            gc.collect()
+            try:
+                self._fill_buf = bytearray(_FILL_BUF_BYTES)
+            except MemoryError:
+                self._fill_buf = bytearray(_FILL_BUF_FALLBACK)
+        print("st7789: fill buffer %d" % len(self._fill_buf))
 
     # -- low level -------------------------------------------------
 
@@ -229,25 +256,34 @@ class ST7789:
         y1 = min(self.height - 1, y + h - 1)
         if x1 < x0 or y1 < y0:
             return
-        # Write whole rows in chunks (see FILL_CHUNK_BYTES): the
-        # controller auto-increments inside the window, so the
-        # byte stream on the wire is identical to one-row-at-a-time
-        # writes, just segmented into far fewer transactions.
+        # Write whole rows in chunks from the reusable fill
+        # buffer (see _FILL_BUF_BYTES): the controller
+        # auto-increments inside the window, so the byte stream
+        # on the wire is identical to one-row-at-a-time writes,
+        # just segmented into far fewer transactions. The buffer
+        # always holds at least one row (the widest row on this
+        # panel is 320 px = 640 B < the 1,280 B fallback buffer),
+        # so per >= 1; the remainder is written from the buffer's
+        # start, which holds the same row pattern.
         row = bytes(((color >> 8) & 0xFF, color & 0xFF)) * (x1 - x0 + 1)
         rows = y1 - y0 + 1
-        per = FILL_CHUNK_BYTES // len(row)
+        buf = self._fill_buf
+        per = len(buf) // len(row)
         if per < 1:
             per = 1
         if per > rows:
             per = rows
-        chunk = row * per
+        n = per * len(row)
+        for i in range(per):
+            buf[i * len(row):(i + 1) * len(row)] = row
+        view = memoryview(buf)
         self._set_window(x0, y0, x1, y1)
         left = rows
         while left >= per:
-            self._write_data(chunk)
+            self._write_data(view[:n])
             left -= per
         if left:
-            self._write_data(row * left)
+            self._write_data(view[:left * len(row)])
 
     def blit_buffer(self, buf, x, y, w, h):
         """Write an RGB565 buffer (high byte first) at (x, y).
