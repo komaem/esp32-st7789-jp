@@ -426,7 +426,7 @@ class JPFont:
                 size, size, fb.MONO_HLSB)
             line.blit(glyph_fb, base_x, 0, -1, pal)
             base_x += cw
-        return bytes(buf), width, size
+        return buf, width, size  # 2026-11-28: bytes() copy removed; callers stream the bytearray as-is
 
     def _render_plain(self, text, color, background=0x0000):
         """Render one line of text into an RGB565 byte buffer.
@@ -491,7 +491,7 @@ class JPFont:
                         buf[off] = px[0]
                         buf[off + 1] = px[1]
             base_x += cw
-        return bytes(buf), width, size
+        return buf, width, size  # 2026-11-28: bytes() copy removed; callers stream the bytearray as-is
 
     def draw_text_fast(self, display, text, x, y, color,
                        background=0x0000):
