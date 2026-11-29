@@ -342,7 +342,16 @@ class JPFont:
 
     def text_width(self, text):
         """Total advance width of a string in pixels."""
-        return sum(self.char_width(c) for c in text)
+        # Plain loop instead of sum(... for c in text): the
+        # generator expression creates a generator object on
+        # every call (measured at 128 bytes per call on an
+        # ESP32). On the original ESP32's small, easily
+        # fragmented heap, per-call waste like this is worth
+        # removing even when it is not itself a failure.
+        w = 0
+        for c in text:
+            w += self.char_width(c)
+        return w
 
     def draw_char(self, display, char, x, y, color, background=None):
         """Draw one character at (x, y). Unknown chars become a blank."""
